@@ -1,0 +1,12 @@
+# Python 运行产物：虚拟环境与字节码缓存不进版本库
+venv/
+__pycache__/
+
+# API key 本地文件（后续接入大模型时用，不进版本库）
+api_key.txt
+
+# IDEA 个人工作区（运行配置 .idea/runConfigurations/ 保留提交）
+.idea/workspace.xml
+.idea/tasks.xml
+.idea/shelf/
+.idea/httpRequests/
