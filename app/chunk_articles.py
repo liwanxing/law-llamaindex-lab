@@ -244,6 +244,34 @@ def attach_citations(
         node.metadata["page"] = page_at(page_marks, node.start_char_idx)
 
 
+def parse_articles(doc: Document, page_marks: list[tuple[int, int]]) -> list[TextNode]:
+    """第 3 层的产出：清洗后的整份 Document -> 带出处的条文 Node 列表。"""
+    nodes = ArticleSplitter().get_nodes_from_documents([doc])
+    attach_citations(nodes, page_marks, find_chapters(doc.text))
+    return nodes
+
+
+def load_article_nodes(path: Path) -> list[TextNode]:
+    """一份 PDF -> 带出处的条文 Node 列表。第 4 层起直接复用，不用再关心清洗细节。"""
+    blocks = reflow(read_lines(load_text_pdf(path)))
+    doc, page_marks = build_document(blocks, path)
+    return parse_articles(doc, page_marks)
+
+
+def parse_articles(doc: Document, page_marks: list[tuple[int, int]]) -> list[TextNode]:
+    """第 3 层的产出：清洗后的整份 Document -> 带出处的条文 Node 列表。"""
+    nodes = ArticleSplitter().get_nodes_from_documents([doc])
+    attach_citations(nodes, page_marks, find_chapters(doc.text))
+    return nodes
+
+
+def load_article_nodes(path: Path) -> list[TextNode]:
+    """一份 PDF -> 带出处的条文 Node 列表。第 4 层起直接复用这一份，不用再关心清洗细节。"""
+    blocks = reflow(read_lines(load_text_pdf(path)))
+    doc, page_marks = build_document(blocks, path)
+    return parse_articles(doc, page_marks)
+
+
 # ---------------------------------------------------------------- 4. 演示
 
 
@@ -380,8 +408,7 @@ def main() -> None:
         print(f"\n===== {path.name} =====")
         blocks = reflow(read_lines(docs))
         doc, page_marks = build_document(blocks, path)
-        nodes = ArticleSplitter().get_nodes_from_documents([doc])
-        attach_citations(nodes, page_marks, find_chapters(doc.text))
+        nodes = parse_articles(doc, page_marks)
 
         show_raw_problems(docs)
         show_cleaned(blocks, page_marks)
