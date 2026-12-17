@@ -14,24 +14,32 @@
 python -m venv venv
 venv\Scripts\python.exe -m pip install -r requirements.txt
 
-# 2. 解析 PDF，打印解析报告
+# 2. 第 1 层：解析 PDF，打印解析报告
 venv\Scripts\python.exe -m app.parse_pdf
+
+# 3. 第 2 层：Document 与 Node 的结构
+venv\Scripts\python.exe -m app.document_node
+
+# 4. 第 3 层：按条文切分，每块带出处
+venv\Scripts\python.exe -m app.chunk_articles
 ```
 
 ## 文件结构
 
 ```
 app/
-  config.py      配置：项目里所有路径集中在这里
-  parse_pdf.py   第 1 层：PDF -> Document，打印解析报告
-data/pdf/        官方法律 PDF
+  config.py           配置：项目里所有路径集中在这里
+  parse_pdf.py        第 1 层：PDF -> Document，打印解析报告
+  document_node.py    第 2 层：Document -> Node，看清切分前后的数据结构
+  chunk_articles.py   第 3 层：清洗 -> 按条文切 -> 补出处 metadata
+data/pdf/             官方法律 PDF
 ```
 
 ## 路线（逐层演进，每层一个提交）
 
 - [x] 第 1 层：PDF 文档解析 —— reader 把 PDF 读成 Document
-- [ ] 第 2 层：Document 与 Node —— 切分前后的数据结构
-- [ ] 第 3 层：文本切分与 Metadata —— 按条文切、每块带出处
+- [x] 第 2 层：Document 与 Node —— 切分前后的数据结构
+- [x] 第 3 层：文本切分与 Metadata —— 按条文切、每块带出处
 - [ ] 第 4 层：Embedding 与 Qdrant 入库
 - [ ] 第 5 层：Retriever 检索
 - [ ] 第 6 层：Query Engine 查询
@@ -56,3 +64,46 @@ data/pdf/        官方法律 PDF
 
 **为什么一页一个 Document 是个问题**：一份法律是一个逻辑整体，按页切开等于把条文拦腰截断，
 而且页与页之间没有任何关联。`Document` 只是"读进来了"，还不是"能检索的单位"——那是第 2、3 层的事。
+
+### 第 2 层：Document 与 Node
+
+**LlamaIndex 替我做了什么**：`SentenceSplitter(...).get_nodes_from_documents([doc])` 一行把 Document 切成 Node，
+并且顺手挂上三样东西：字符区间 `start_char_idx / end_char_idx`、关系（SOURCE 指向 Document，相邻 Node 用
+PREVIOUS/NEXT 串成链）、以及从 Document 继承来的 metadata。切分策略它不管，只要求实现 `split_text`。
+
+**这层看清的两件事**：
+
+1. **真正送给模型的不是 `node.text`**，而是 `get_content(MetadataMode.EMBED / LLM)`——metadata 和正文拼出来的文本。
+   `excluded_embed_metadata_keys` 能让 `file_path` 只给 LLM 看、不给 embedding 看。
+2. **`id_` 是随机 uuid，`hash` 才是内容算出来的**。同一个文件读两次，`id_` 变了、`hash` 没变。
+
+**一页一个 Document 的代价**：每页最后一个 Node 的 NEXT 是空的，链每到页尾断一次——第 3 层把整份法律合成一个 Document 解决。
+
+### 第 3 层：文本切分与 Metadata
+
+**LlamaIndex 替我做了什么**：切分策略它不管（继承 `TextSplitter` 只要求实现 `split_text`），但切完的脏活全包：
+在 Document 里 find 出每一段算出字符区间、挂 SOURCE / PREVIOUS / NEXT、继承 metadata 和 excluded 名单。
+所以"切"和"补出处"是两步：切分器只返回字符串，出处靠框架算好的 `start_char_idx` 回查。
+
+**三步走**（实跑 `chunk_articles.py`）：
+
+1. **清洗**。丢掉 55 行排版垃圾（页码被拆成"—""９""１"四行、页脚"全国人民代表大会常务委员会公报２０１９·１"）；
+   把按版面宽度断开的行接回自然段（591 行 → 184 段，其中 4 段跨页）；整份法律合成一个 Document，
+   用 `page_marks` 记下每一页从全文第几个字符开始。
+2. **切分**。`ArticleSplitter(TextSplitter)` 按 `^第X条　` 切，一条一个 Node：劳动法 107 条 → 107 个 Node，
+   最短 23 / 中位 67 / 最长 194 字符，下一层 embedding 不用再切。
+3. **出处**。每个 Node 的 metadata = `file_name` + `article` + `chapter` + `page`。
+   `file_path` 两条名单都排除（只留着溯源），`page` 只给 LLM 看、不给 embedding 看（"第 3 页"对语义是噪声）。
+
+**这层踩到的三个真坑**：
+
+1. **条号正则必须带全角空格**。正文里有"第三十六条、第三十八条规定的"这种顶格的交叉引用，
+   只认 `第X条` 会把它当成一条的标题。
+2. **目录里有 13 个和正文一模一样的章标题**。只能靠位置区分：紧贴第一条之前的那个章标题才是正文起点。
+3. **按 token 数切会劈条文**。同一份文本交给 `SentenceSplitter(chunk_size=200)`，107 条里 69 条的条号没落在块开头，
+   第十条被劈成"……扩大就业机会。"和"国家鼓励企业……"两块。
+
+**验证**：107/107 个 Node 的字符区间对得上；107/107 个页码回原文核对通过；相邻两条之间只隔着换行和章标题行（没丢字）；
+106/106 对相邻 Node 串成链（页不再断链）。
+
+**没做的**：正文之前的前言（修改决定、标题、修正记录、目录）540 字符不是条文，没切进来；劳动合同法.pdf 仍然没有文本层。

@@ -1,4 +1,4 @@
-# 第 1 层：PDF 文档解析
+# 依赖（截至第 3 层：解析 + 切分，都只用 llama-index-core 和 reader）
 llama-index-core==0.14.26
 llama-index-readers-file==0.8.0
 pymupdf==2.2
